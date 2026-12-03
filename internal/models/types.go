@@ -119,7 +119,7 @@ func DefaultSettings() AppSettings {
 		DefaultServiceURL:     "http://127.0.0.1:80",
 		InsecureSkipOriginTLS: false,
 		Language:              "en",
-		Theme:                 "dark",
+		Theme:                 "light",
 		Projects:              []ProjectPreset{},
 	}
 }

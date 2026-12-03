@@ -137,7 +137,7 @@ const COMPACT_WINDOW_MIN_WIDTH = 900;
 const COMPACT_WINDOW_MIN_HEIGHT = 620;
 let noticeTimer: number | null = null;
 let copyLabelTimer: number | null = null;
-let currentTheme: 'dark' | 'light' = 'dark';
+let currentTheme: 'dark' | 'light' = 'light';
 
 function escapeHtml(value: string): string {
   return value
@@ -2688,7 +2688,7 @@ async function bootstrap() {
   }
   state.appState = next;
   setLang(next.settings.language || 'en');
-  setTheme(next.settings.theme || 'dark');
+  setTheme(next.settings.theme || 'light');
   syncProjectUrlsFromState(next);
   state.selectedProjectId = rememberedProjectId(next.settings.projects) ?? next.settings.projects[0]?.id ?? null;
   state.activeProjectId = inferActiveProjectId(next);
