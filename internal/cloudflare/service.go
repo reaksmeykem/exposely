@@ -67,8 +67,8 @@ func (m *Manager) Status() models.TunnelStatus {
 	// Copy the slices: the caller serialises this snapshot after the lock is
 	// released, while cloudflared may still be appending log lines.
 	clone := m.status
-	clone.LastLogs = append([]models.LogEntry(nil), m.status.LastLogs...)
-	clone.ActiveHostnames = append([]string(nil), m.status.ActiveHostnames...)
+	clone.LastLogs = append([]models.LogEntry{}, m.status.LastLogs...)
+	clone.ActiveHostnames = append([]string{}, m.status.ActiveHostnames...)
 	return clone
 }
 

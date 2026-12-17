@@ -41,7 +41,7 @@ func main() {
 		Title:            "Exposely",
 		Width:            1040,
 		Height:           700,
-		MinWidth:         900,
+		MinWidth:         520,
 		MinHeight:        620,
 		BackgroundColour: &options.RGBA{R: 247, G: 244, B: 236, A: 1},
 		AssetServer:      &assetserver.Options{Assets: assets, Middleware: contentSecurityPolicy},

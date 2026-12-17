@@ -19,7 +19,6 @@ interface UIState {
   projectUrls: Record<string, string>;
   copiedProjectId: string | null;
   activeTab: 'overview' | 'settings' | 'logs' | 'about';
-  sidebarCollapsed: boolean;
   projectMenuOpen: boolean;
   projectPickerOpen: boolean;
   stackMenuOpen: boolean;
@@ -74,24 +73,6 @@ const blankStackDraft = () => ({
   mysqlPort: 3306,
 });
 
-const SIDEBAR_COLLAPSED_KEY = 'exposely.sidebarCollapsed';
-
-function readSidebarCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function rememberSidebarCollapsed(collapsed: boolean) {
-  try {
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
-  } catch {
-    // WebView storage can be unavailable; the toggle still works per session.
-  }
-}
-
 const state: UIState = {
   appState: null,
   fatalError: null,
@@ -100,7 +81,6 @@ const state: UIState = {
   projectUrls: {},
   copiedProjectId: null,
   activeTab: 'overview',
-  sidebarCollapsed: readSidebarCollapsed(),
   projectMenuOpen: false,
   projectPickerOpen: false,
   stackMenuOpen: false,
@@ -133,7 +113,7 @@ if (!rootElement) {
 const root = rootElement;
 const COMPACT_WINDOW_WIDTH = 1040;
 const COMPACT_WINDOW_HEIGHT = 700;
-const COMPACT_WINDOW_MIN_WIDTH = 900;
+const COMPACT_WINDOW_MIN_WIDTH = 520;
 const COMPACT_WINDOW_MIN_HEIGHT = 620;
 let noticeTimer: number | null = null;
 let copyLabelTimer: number | null = null;
@@ -197,9 +177,9 @@ const ICON_PATHS: Record<IconName, string> = {
     '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   'file-text':
-    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><circle cx="3.5" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1" fill="currentColor" stroke="none"/>',
   sliders:
-    '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+    '<line x1="21" x2="14" y1="6" y2="6"/><line x1="10" x2="3" y1="6" y2="6"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="18" y2="18"/><line x1="12" x2="3" y1="18" y2="18"/><circle cx="12" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="18" r="2"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   'circle-check': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -229,7 +209,7 @@ const ICON_PATHS: Record<IconName, string> = {
 
 function icon(name: IconName, size = 16, className = ''): string {
   const cls = className ? ` class="${className}"` : '';
-  return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+  return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
 }
 
 function themeIcon(theme: 'dark' | 'light'): string {
@@ -561,8 +541,8 @@ function updateBanner(appState: AppState): string {
   `;
 }
 
-function logRows(logs: LogEntry[]): string {
-  return logs
+function logRows(logs: LogEntry[] | null | undefined): string {
+  return (logs ?? [])
     .slice(-12)
     .reverse()
     .map(
@@ -626,9 +606,7 @@ function renderTerminalSection(project: ProjectPreset): string {
         <span class="terminal-cwd" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</span>
       </div>` : ''}
       <form id="terminal-command-form" class="terminal-command-row">
-        <label class="wide">${t('terminalCommand')}
-          <input name="terminalCommand" value="${escapeHtml(state.terminalCommand)}" placeholder="npm run dev" spellcheck="false" autocomplete="off" />
-        </label>
+        <input name="terminalCommand" value="${escapeHtml(state.terminalCommand)}" placeholder="npm run dev" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(t('terminalCommand'))}" />
         <button type="submit" ${state.terminalRunning || state.terminalStarting ? 'disabled' : ''}>${t('terminalRun')}</button>
         <button type="button" class="danger-button" data-action="terminal-stop" ${state.terminalRunning ? '' : 'disabled'}>${t('stop')}</button>
         <button type="button" class="secondary" data-action="terminal-clear">${t('terminalClear')}</button>
@@ -896,11 +874,11 @@ function restoreFormSnapshot(snap: { fields: FormSnapshot; focus: FocusSnapshot 
 // the change. Those renders keep every other form's drafts but drop the
 // project-form keys so the form shows the new state values.
 function navIcon(tab: 'overview' | 'terminal' | 'logs' | 'settings' | 'about'): string {
-  if (tab === 'overview') return icon('layout-grid', 17);
-  if (tab === 'terminal') return icon('terminal', 17);
-  if (tab === 'logs') return icon('file-text', 17);
-  if (tab === 'settings') return icon('sliders', 17);
-  return icon('info', 17);
+  if (tab === 'overview') return icon('layout-grid', 16);
+  if (tab === 'terminal') return icon('terminal', 16);
+  if (tab === 'logs') return icon('file-text', 16);
+  if (tab === 'settings') return icon('sliders', 16);
+  return icon('info', 16);
 }
 
 function navItemMarkup(
@@ -959,10 +937,23 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
   if (!state.appState) {
     root.innerHTML = `
       <main class="shell loading-state">
-        <section class="hero-card">
-          <h1>Exposely</h1>
-          <p>${t('loadingBackend')}</p>
-        </section>
+        <div class="boot-screen">
+          <div class="brand-mark boot-logo" aria-hidden="true">
+            <svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="exposelyBootLogoGrad" x1="6" y1="5" x2="26" y2="27" gradientUnits="userSpaceOnUse">
+                  <stop class="logo-stop-a" offset="0"></stop>
+                  <stop class="logo-stop-b" offset="1"></stop>
+                </linearGradient>
+              </defs>
+              <path d="M6 27V15c0-6.1 4.5-10 10-10s10 3.9 10 10v12" stroke="url(#exposelyBootLogoGrad)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M11.5 27V16.2c0-3.8 2-6 4.5-6s4.5 2.2 4.5 6V27" stroke="url(#exposelyBootLogoGrad)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"></path>
+              <ellipse cx="16" cy="16" rx="5.4" ry="2.1" transform="rotate(-18 16 16)" stroke="url(#exposelyBootLogoGrad)" stroke-width="1.2" opacity="0.8"></ellipse>
+              <circle class="logo-core" cx="16" cy="16" r="2.1" fill="url(#exposelyBootLogoGrad)"></circle>
+            </svg>
+          </div>
+          <p class="busy-indicator boot-text">${t('loadingBackend')}</p>
+        </div>
       </main>
     `;
     lastRenderedTab = null;
@@ -1255,16 +1246,24 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
   const overviewBody = project
     ? `
       <article class="panel selected-panel">
-        <div class="overview-tabs" role="tablist" aria-label="${escapeHtml(t('projectView'))}">
-          <button type="button" role="tab" aria-selected="${state.overviewTab === 'project' ? 'true' : 'false'}"
-            class="overview-tab ${state.overviewTab === 'project' ? 'active' : ''}" data-action="overview-tab" data-id="project">
-            ${t('projectInfo')}
-          </button>
-          <button type="button" role="tab" aria-selected="${state.overviewTab === 'terminal' ? 'true' : 'false'}"
-            class="overview-tab ${state.overviewTab === 'terminal' ? 'active' : ''}" data-action="overview-tab" data-id="terminal">
-            ${t('terminal')}
-            ${state.terminalRunning ? '<span class="status-dot tone-live"></span>' : ''}
-          </button>
+        <div class="overview-tabs-row">
+          <div class="overview-tabs" role="tablist" aria-label="${escapeHtml(t('projectView'))}">
+            <button type="button" role="tab" aria-selected="${state.overviewTab === 'project' ? 'true' : 'false'}"
+              class="overview-tab ${state.overviewTab === 'project' ? 'active' : ''}" data-action="overview-tab" data-id="project">
+              ${icon('info', 15)}
+              ${t('projectInfo')}
+            </button>
+            <button type="button" role="tab" aria-selected="${state.overviewTab === 'terminal' ? 'true' : 'false'}"
+              class="overview-tab ${state.overviewTab === 'terminal' ? 'active' : ''}" data-action="overview-tab" data-id="terminal">
+              ${icon('terminal', 15)}
+              ${t('terminal')}
+              ${state.terminalRunning ? '<span class="status-dot tone-live"></span>' : ''}
+            </button>
+          </div>
+          ${projectFolderPath ? `<button type="button" class="secondary inline-copy-button" data-action="open-project-folder" data-id="${escapeHtml(project.id)}" aria-label="${t('openFolder')}">
+            ${icon('folder', 15)}
+            ${t('openFolder')}
+          </button>` : ''}
         </div>
         ${
           state.overviewTab === 'terminal'
@@ -1272,17 +1271,6 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
             : `
         <div class="hero-project">
           <div class="hero-project-main">
-            <div class="hero-target">
-              <span class="summary-label">${t('publicUrl')}</span>
-              <strong>${escapeHtml(projectPrimaryTarget(project))}</strong>
-            </div>
-            ${projectFolderPath ? `<div class="hero-project-path-row">
-              <p class="hero-project-path" title="${escapeHtml(projectFolderPath)}">${escapeHtml(projectFolderPath)}</p>
-              <button type="button" class="secondary inline-copy-button" data-action="open-project-folder" data-id="${escapeHtml(project.id)}" aria-label="${t('openFolder')}">
-                ${icon('folder', 15)}
-                ${t('openFolder')}
-              </button>
-            </div>` : ''}
             <div class="inline-url-row">
               <p>${escapeHtml(projectUrl || t('noPublicUrl'))}</p>
               ${projectUrl ? `<button type="button" class="secondary inline-copy-button" data-action="open-url" aria-label="${t('open')}">
@@ -1324,7 +1312,6 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
     ? pageHeadMarkup({
         eyebrow: t('projectsEyebrow'),
         title: project?.displayName || t('projects'),
-        desc: t('projectsDesc'),
         chips: busyChip,
         actions: overviewActions,
       })
@@ -1333,7 +1320,7 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
             eyebrow: t('workspaceSection'),
             title: t('logs'),
             desc: t('navLogsHint'),
-            chips: `<span class="chip chip-muted">${escapeHtml(`${appState.status.lastLogs.length} ${t('entries')}`)}</span>${busyChip}`,
+            chips: `<span class="chip chip-muted">${escapeHtml(`${(appState.status.lastLogs ?? []).length} ${t('entries')}`)}</span>${busyChip}`,
           })
         : state.activeTab === 'settings'
           ? pageHeadMarkup({
@@ -1455,7 +1442,11 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
           <div class="stack-status">
             ${stackStatusTabs()}
           </div>
-          <div class="panel-header" style="margin-top: 8px;">
+          <p class="hint">${t('stackHint')}</p>
+        </article>
+
+        <article class="panel compact-panel">
+          <div class="panel-header">
             <div>
               <p class="eyebrow">${t('phpSectionTitle')}</p>
               <h2>${t('phpSectionSubtitle')}</h2>
@@ -1481,7 +1472,6 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
           </form>
           <p class="hint">${t('phpIniPath')}: ${escapeHtml(state.phpConfig.iniPath)}</p>
           ` : ''}
-          <p class="hint">${t('stackHint')}</p>
         </article>
       `
       : state.activeTab === 'logs'
@@ -1531,7 +1521,7 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
   lastRenderedTab = state.activeTab;
 
   root.innerHTML = `
-    <div class="app ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}">
+    <div class="app">
       <div class="aurora" aria-hidden="true">
         <span class="blob blob-a"></span>
         <span class="blob blob-b"></span>
@@ -1539,10 +1529,7 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
       </div>
       <header class="topbar">
         <div class="brand">
-          <button type="button" class="brand-mark" data-action="toggle-sidebar"
-            aria-expanded="${state.sidebarCollapsed ? 'false' : 'true'}"
-            aria-label="${escapeHtml(state.sidebarCollapsed ? t('showSidebar') : t('hideSidebar'))}"
-            title="${escapeHtml(state.sidebarCollapsed ? t('showSidebar') : t('hideSidebar'))}">
+          <div class="brand-mark" aria-hidden="true">
             <svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="exposelyLogoGrad" x1="6" y1="5" x2="26" y2="27" gradientUnits="userSpaceOnUse">
@@ -1555,17 +1542,19 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
               <ellipse cx="16" cy="16" rx="5.4" ry="2.1" transform="rotate(-18 16 16)" stroke="url(#exposelyLogoGrad)" stroke-width="1.2" opacity="0.8"></ellipse>
               <circle class="logo-core" cx="16" cy="16" r="2.1" fill="url(#exposelyLogoGrad)"></circle>
             </svg>
-            <span class="brand-mark-toggle" aria-hidden="true">
-              ${icon('panel-left', 16)}
-            </span>
-          </button>
-          <div class="brand-text">
-            <h1>Exposely</h1>
-            <span class="brand-tag">${t('appTagline')}</span>
           </div>
+          <nav class="topbar-nav" aria-label="Primary">
+            ${navItemMarkup('overview', t('projects'), t('navProjectsHint'), appState.settings.projects.length)}
+            ${navItemMarkup('logs', t('logs'), t('navLogsHint'))}
+            ${navItemMarkup('settings', t('settings'), t('navSettingsHint'))}
+            ${navItemMarkup('about', t('about'), t('navAboutHint'))}
+          </nav>
         </div>
 
         <div class="topbar-actions">
+          <button type="button" class="icon-switch status-dot-btn" data-action="tab-settings" aria-label="${escapeHtml(`${t('tunnelLabel')} · ${tunnelStatus.running ? t('running') : t('stopped')}`)}" title="${escapeHtml(`${t('tunnelLabel')} · ${tunnelStatus.running ? t('running') : t('stopped')}`)}">
+            <span class="status-dot ${tunnelStatus.running ? 'tone-live' : 'tone-idle'}"></span>
+          </button>
           <div class="dropdown">
             <button type="button" class="stack-toggle ${stackRunningCount > 0 ? 'stack-toggle-on' : ''}" data-action="toggle-stack-menu" aria-haspopup="true" aria-expanded="${state.stackMenuOpen ? 'true' : 'false'}" title="${t('stackMenuTitle')}" ${!stackConfigured ? 'disabled' : ''}>
               ${icon('layers', 15)}
@@ -1588,32 +1577,6 @@ function render(options: { refreshProjectForm?: boolean } = {}) {
       </header>
 
       <div class="app-body">
-        <aside class="sidebar">
-          <nav class="sidebar-nav" aria-label="Primary">
-            <div class="sidebar-label">${t('workspaceSection')}</div>
-            ${navItemMarkup('overview', t('projects'), t('navProjectsHint'), appState.settings.projects.length)}
-            ${navItemMarkup('logs', t('logs'), t('navLogsHint'))}
-            <div class="sidebar-label">${t('systemSection')}</div>
-            ${navItemMarkup('settings', t('settings'), t('navSettingsHint'))}
-            ${navItemMarkup('about', t('about'), t('navAboutHint'))}
-          </nav>
-
-          <div class="sidebar-spacer"></div>
-
-          <button type="button" class="status-card" data-action="tab-settings" title="${t('navSettingsHint')}">
-            <div class="status-card-head">
-              <span class="status-dot ${tunnelStatus.running ? 'tone-live' : 'tone-idle'}"></span>
-              <span class="status-card-title">${t('tunnelLabel')} · ${tunnelStatus.running ? t('running') : t('stopped')}</span>
-              ${icon('chevron-right', 14, 'status-card-arrow')}
-            </div>
-            <div class="status-card-sub">${t('stackSectionTitle')} ${stackRunningCount}/${stackTotalCount}</div>
-            <div class="status-card-foot">
-              <span>${shareToolReady ? t('installed') : t('installRequired')}</span>
-              <span class="status-card-v">${escapeHtml(displayVersionLabel(appState.productVersion))}</span>
-            </div>
-          </button>
-        </aside>
-
         <main class="main-content">
           ${bannersHtml}
           ${editorPanelHtml}
@@ -2084,11 +2047,6 @@ async function handleAction(action: string, id: string | null, sourceEl: HTMLEle
       render();
       return;
     }
-    case 'toggle-sidebar':
-      state.sidebarCollapsed = !state.sidebarCollapsed;
-      rememberSidebarCollapsed(state.sidebarCollapsed);
-      render();
-      return;
     case 'toggle-theme': {
       const newTheme = nextTheme();
       setTheme(newTheme);
@@ -2772,7 +2730,7 @@ async function bootstrap() {
   window.runtime?.EventsOn('log', (payload) => {
     if (!state.appState) return;
     const entry = payload as LogEntry;
-    state.appState.status.lastLogs = [...state.appState.status.lastLogs, entry].slice(-300);
+    state.appState.status.lastLogs = [...(state.appState.status.lastLogs ?? []), entry].slice(-300);
     scheduleEventRender();
   });
 

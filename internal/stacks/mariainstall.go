@@ -5,23 +5,45 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/reaksmeykem/exposely/internal/safedownload"
+	"github.com/reaksmeykem/exposely/internal/updateverify"
 )
 
 // MariaDBVersion is the MariaDB release Exposely installs when the
 // user asks for a managed database. 11.4 is an LTS series; pin the
-// newest patch the mirrors still carry — regional mirrors prune old
-// patches, while archive.mariadb.org keeps every release forever as
-// the fallback.
+// newest patch archive.mariadb.org still carries.
 var MariaDBVersion = "11.4.13"
 
-// mariaDBDownloadURLs lists candidate URLs for the portable Windows
-// zip, fastest-first for common network regions: regional mirrors
-// (much faster in Asia/Pacific) then the canonical archive host.
+// mariaDBDownloadURLs lists candidate URLs for the portable Windows zip.
+// Only the canonical archive host is used: third-party mirrors are faster in
+// some regions but were not checked against MariaDB's published checksums.
 func mariaDBDownloadURLs(version string) []string {
 	return []string{
-		fmt.Sprintf("https://mirrors.aliyun.com/mariadb/mariadb-%s/winx64-packages/mariadb-%s-winx64.zip", version, version),
 		fmt.Sprintf("https://archive.mariadb.org/mariadb-%s/winx64-packages/mariadb-%s-winx64.zip", version, version),
 	}
+}
+
+const (
+	mariaDBSumsURLFormat = "https://archive.mariadb.org/mariadb-%s/winx64-packages/sha256sums.txt"
+	maxMariaDBSumsBytes  = 1 << 20
+	maxMariaDBZipBytes   = 300 << 20
+)
+
+// mariaDBPublishedDigest fetches MariaDB's published sha256sums.txt for the
+// release and returns the digest for the Windows zip.
+func mariaDBPublishedDigest(version string) (string, error) {
+	client := safedownload.NewClient(30 * time.Second)
+	data, err := safedownload.FetchBytes(client, fmt.Sprintf(mariaDBSumsURLFormat, version), maxMariaDBSumsBytes)
+	if err != nil {
+		return "", fmt.Errorf("fetch MariaDB checksums: %w", err)
+	}
+	digest, err := updateverify.FindDigest(string(data), fmt.Sprintf("mariadb-%s-winx64.zip", version))
+	if err != nil {
+		return "", fmt.Errorf("MariaDB %s: %w", version, err)
+	}
+	return digest, nil
 }
 
 // MariaDBInstallDir returns where Exposely installs its own MariaDB.
@@ -67,7 +89,11 @@ func InstallMariaDB(appDataDir string) (string, string, error) {
 		return "", "", err
 	}
 
-	zipPath, err := downloadArchive("mariadb", mariaDBDownloadURLs(MariaDBVersion))
+	expectedSHA256, err := mariaDBPublishedDigest(MariaDBVersion)
+	if err != nil {
+		return "", "", err
+	}
+	zipPath, err := downloadArchive("mariadb", mariaDBDownloadURLs(MariaDBVersion), expectedSHA256, maxMariaDBZipBytes)
 	if err != nil {
 		return "", "", err
 	}

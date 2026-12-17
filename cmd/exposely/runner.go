@@ -24,6 +24,7 @@ import (
 	"github.com/reaksmeykem/exposely/internal/loopback"
 	"github.com/reaksmeykem/exposely/internal/models"
 	"github.com/reaksmeykem/exposely/internal/settings"
+	"github.com/reaksmeykem/exposely/internal/staticserver"
 	"github.com/reaksmeykem/exposely/internal/sysproc"
 )
 
@@ -357,10 +358,18 @@ func (r *cliRunner) serveStaticDirectory(absPath string) (string, int, *http.Ser
 	port := listener.Addr().(*net.TCPAddr).Port
 	serviceURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 
+	staticHandler := staticserver.NewHandler(absPath, func(message string) {
+		r.printLog("html-server", "error", message)
+	})
 	server := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			r.printLog("html-server", "info", fmt.Sprintf("Request: %s %s from %s [Host: %s]", req.Method, req.URL.Path, req.RemoteAddr, req.Host))
-			http.FileServer(http.Dir(absPath)).ServeHTTP(w, req)
+			staticHandler.ServeHTTP(w, req)
 		}),
 	}
 

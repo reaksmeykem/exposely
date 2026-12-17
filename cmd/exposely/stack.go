@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,7 +12,7 @@ import (
 	"github.com/reaksmeykem/exposely/internal/models"
 	"github.com/reaksmeykem/exposely/internal/settings"
 	"github.com/reaksmeykem/exposely/internal/stacks"
-	"github.com/reaksmeykem/exposely/internal/sysproc"
+	"github.com/reaksmeykem/exposely/internal/sysopen"
 )
 
 // cliStackRunner is a slim wrapper giving the CLI access to the same
@@ -413,16 +412,7 @@ func (c *cliStackRunner) openDatabaseManager() (string, error) {
 }
 
 func openBrowser(target string) error {
-	switch runtime.GOOS {
-	case "windows":
-		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
-		cmd.SysProcAttr = sysproc.Hidden()
-		return cmd.Start()
-	case "darwin":
-		return exec.Command("open", target).Start()
-	default:
-		return exec.Command("xdg-open", target).Start()
-	}
+	return sysopen.Open(target)
 }
 
 func (c *cliStackRunner) printStatus() {

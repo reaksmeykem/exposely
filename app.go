@@ -31,8 +31,11 @@ import (
 	"github.com/reaksmeykem/exposely/internal/localstack"
 	"github.com/reaksmeykem/exposely/internal/loopback"
 	"github.com/reaksmeykem/exposely/internal/models"
+	"github.com/reaksmeykem/exposely/internal/safedownload"
 	"github.com/reaksmeykem/exposely/internal/settings"
 	"github.com/reaksmeykem/exposely/internal/stacks"
+	"github.com/reaksmeykem/exposely/internal/staticserver"
+	"github.com/reaksmeykem/exposely/internal/sysopen"
 	"github.com/reaksmeykem/exposely/internal/sysproc"
 	"github.com/reaksmeykem/exposely/internal/terminal"
 	"github.com/reaksmeykem/exposely/internal/updateverify"
@@ -1427,20 +1430,8 @@ func (a *App) resolveProjectDirectory(projectPath string) (string, error) {
 	return absPath, nil
 }
 
-// isSensitiveStaticPath reports whether a URL path would expose files that
-// belong to the project rather than the site: VCS metadata, dotfiles such as
-// .env, and source maps. .well-known is allowed because ACME and similar
-// flows serve it intentionally.
 func isSensitiveStaticPath(urlPath string) bool {
-	for _, part := range strings.Split(urlPath, "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		if strings.HasPrefix(part, ".") && !strings.EqualFold(part, ".well-known") {
-			return true
-		}
-	}
-	return strings.HasSuffix(strings.ToLower(urlPath), ".map")
+	return staticserver.IsSensitivePath(urlPath)
 }
 
 func detectStaticSiteDir(projectDir string) (string, bool) {
@@ -1488,7 +1479,14 @@ func (a *App) serveStaticDirectory(absPath string) (string, int, *http.Server, e
 		}
 	}
 
-	fileServer := http.FileServer(http.Dir(absPath))
+	staticHandler := staticserver.NewHandler(absPath, func(message string) {
+		logRequest(models.LogEntry{
+			Timestamp: nowStamp(),
+			Source:    "html-server",
+			Level:     "error",
+			Message:   message,
+		})
+	})
 	server := &http.Server{
 		// Deadlines so a slow or stalled client (possibly the whole
 		// internet, via the tunnel) cannot pin a connection forever.
@@ -1504,38 +1502,7 @@ func (a *App) serveStaticDirectory(absPath string) (string, int, *http.Server, e
 				Level:     "info",
 				Message:   fmt.Sprintf("Request: %s %s from %s [Host: %s]", r.Method, r.URL.Path, r.RemoteAddr, r.Host),
 			})
-
-			// Dotfiles (.env, .git/config, .htpasswd) and source maps are
-			// not part of the site and must not leak through the tunnel.
-			if isSensitiveStaticPath(r.URL.Path) {
-				http.NotFound(w, r)
-				return
-			}
-
-			relPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-			fullPath := filepath.Join(absPath, filepath.FromSlash(relPath))
-			if info, err := os.Stat(fullPath); err == nil && info.IsDir() {
-				if _, indexErr := os.Stat(filepath.Join(fullPath, "index.html")); indexErr != nil {
-					// No directory listings: they expose the whole tree.
-					logRequest(models.LogEntry{
-						Timestamp: nowStamp(),
-						Source:    "html-server",
-						Level:     "error",
-						Message:   fmt.Sprintf("Directory has no index.html: %s", fullPath),
-					})
-					http.NotFound(w, r)
-					return
-				}
-			} else if err != nil && os.IsNotExist(err) {
-				logRequest(models.LogEntry{
-					Timestamp: nowStamp(),
-					Source:    "html-server",
-					Level:     "error",
-					Message:   fmt.Sprintf("File not found: %s", fullPath),
-				})
-			}
-
-			fileServer.ServeHTTP(w, r)
+			staticHandler.ServeHTTP(w, r)
 		}),
 	}
 
@@ -2934,47 +2901,86 @@ func (a *App) detectCloudflaredPath(configuredPath string) (string, error) {
 	return "", errors.New("cloudflared was not found. Install cloudflared on this machine first")
 }
 
+const (
+	cloudflaredReleaseAPIURL    = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
+	maxCloudflaredReleaseJSON   = 4 << 20
+	maxCloudflaredDownloadBytes = 300 << 20
+)
+
+// cloudflaredPublishedDigest reads the SHA-256 Cloudflare lists for assetName
+// in the latest release notes. cloudflared publishes checksums inside the
+// release body ("asset-name: <hex>") rather than as a separate asset.
+func cloudflaredPublishedDigest(client *http.Client, assetName string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, cloudflaredReleaseAPIURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Exposely")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, cloudflaredReleaseAPIURL)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCloudflaredReleaseJSON+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(data)) > maxCloudflaredReleaseJSON {
+		return "", fmt.Errorf("release metadata from %s is unexpectedly large", cloudflaredReleaseAPIURL)
+	}
+
+	var release struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(data, &release); err != nil {
+		return "", fmt.Errorf("parse cloudflared release metadata: %w", err)
+	}
+
+	for _, line := range strings.Split(release.Body, "\n") {
+		name, sum, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), assetName) {
+			continue
+		}
+		sum = strings.ToLower(strings.TrimSpace(sum))
+		if len(sum) == 64 {
+			if _, err := hex.DecodeString(sum); err == nil {
+				return sum, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cloudflared release notes do not list a SHA-256 for %s", assetName)
+}
+
 func (a *App) downloadCloudflaredBinary(destination string) error {
 	downloadURL, err := cloudflaredDownloadURL()
 	if err != nil {
 		return err
 	}
+	assetName := path.Base(downloadURL)
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
 
 	// A timeout and a size cap keep a stalled or hostile mirror from
-	// hanging the binding forever or filling the disk; the previous
-	// http.Get had neither.
-	client := &http.Client{Timeout: 5 * time.Minute}
-	response, err := client.Get(downloadURL)
+	// hanging the binding forever or filling the disk.
+	client := safedownload.NewClient(5 * time.Minute)
+	expected, err := cloudflaredPublishedDigest(client, assetName)
 	if err != nil {
-		return fmt.Errorf("failed to download cloudflared: %w", err)
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("failed to download cloudflared: HTTP %d", response.StatusCode)
+		return fmt.Errorf("failed to verify cloudflared download: %w", err)
 	}
 
 	tempPath := destination + ".download"
-	file, err := os.Create(tempPath)
-	if err != nil {
+	if _, err := safedownload.DownloadToFile(client, downloadURL, tempPath, maxCloudflaredDownloadBytes); err != nil {
+		return fmt.Errorf("failed to download cloudflared: %w", err)
+	}
+	if err := updateverify.VerifyFile(tempPath, assetName, expected); err != nil {
+		_ = os.Remove(tempPath)
 		return err
-	}
-
-	// cloudflared binaries are well under 200 MB; anything larger is not
-	// the file we asked for.
-	const maxCloudflaredBytes = 300 << 20
-	_, copyErr := io.Copy(file, io.LimitReader(response.Body, maxCloudflaredBytes))
-	closeErr := file.Close()
-	if copyErr != nil {
-		_ = os.Remove(tempPath)
-		return fmt.Errorf("failed to save cloudflared: %w", copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tempPath)
-		return closeErr
 	}
 	if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
 		_ = os.Remove(tempPath)
@@ -3642,23 +3648,7 @@ func randomSubdomain() string {
 }
 
 func openExternal(target string) error {
-	arg := filepath.Clean(target)
-	if _, err := url.Parse(target); err == nil && strings.HasPrefix(strings.ToLower(target), "http") {
-		arg = target
-	}
-
-	// rundll32 exists only on Windows; the macOS build shipped in releases
-	// used to fail every "open URL / open folder" action because of this.
-	switch runtime.GOOS {
-	case "windows":
-		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", arg)
-		cmd.SysProcAttr = sysproc.Hidden()
-		return cmd.Start()
-	case "darwin":
-		return exec.Command("open", arg).Start()
-	default:
-		return exec.Command("xdg-open", arg).Start()
-	}
+	return sysopen.Open(target)
 }
 
 type githubLatestRelease struct {

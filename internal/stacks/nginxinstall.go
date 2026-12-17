@@ -3,16 +3,38 @@ package stacks
 import (
 	"fmt"
 	"io"
-	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/reaksmeykem/exposely/internal/safedownload"
+	"github.com/reaksmeykem/exposely/internal/updateverify"
 )
 
 // NginxVersion is the nginx release Exposely installs when the user
 // asks for a managed nginx. Kept as a variable so tests can pin it.
 var NginxVersion = "1.26.3"
+
+// nginxPinnedSHA256 holds the SHA-256 of the official nginx Windows zip for
+// each version Exposely installs. nginx.org publishes PGP signatures rather
+// than checksum files, so the digest is embedded here; update it whenever
+// NginxVersion changes. Versions missing from the map are refused instead of
+// being downloaded unverified.
+var nginxPinnedSHA256 = map[string]string{
+	"1.26.3": "39ca13277b361910f9e463a7e958e11566f7ede8a6f0df08a21b659ca92f3662",
+}
+
+const maxNginxArchiveBytes = 100 << 20
+
+func nginxArchiveSHA256(version string) (string, error) {
+	digest, ok := nginxPinnedSHA256[version]
+	if !ok || digest == "" {
+		return "", fmt.Errorf("refusing to install nginx %s: no pinned SHA-256 checksum for this version", version)
+	}
+	return digest, nil
+}
 
 // nginxDownloadURLs lists candidate URLs for the official nginx
 // Windows zip in priority order: the mainline directory first, then
@@ -59,7 +81,11 @@ func InstallNginx(appDataDir string) (string, string, error) {
 		return "", "", err
 	}
 
-	zipPath, err := downloadArchive("nginx", nginxDownloadURLs(NginxVersion))
+	expectedSHA256, err := nginxArchiveSHA256(NginxVersion)
+	if err != nil {
+		return "", "", err
+	}
+	zipPath, err := downloadArchive("nginx", nginxDownloadURLs(NginxVersion), expectedSHA256, maxNginxArchiveBytes)
 	if err != nil {
 		return "", "", err
 	}
@@ -164,43 +190,37 @@ func copyFileStreaming(src, dst string) error {
 	return closeErr
 }
 
-// downloadArchive fetches the first reachable URL into a temp file.
-// kind only names the temp file (and clarifies error messages).
-func downloadArchive(kind string, urls []string) (string, error) {
+// downloadArchive fetches the first reachable URL into a temp file and
+// verifies the archive against expectedSHA256 before returning it. A checksum
+// mismatch fails immediately instead of trying other mirrors: a wrong digest
+// means the download was tampered with, not that the URL was stale.
+func downloadArchive(kind string, urls []string, expectedSHA256 string, maxBytes int64) (string, error) {
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return "", fmt.Errorf("refusing to install %s: no published SHA-256 checksum", kind)
+	}
+	client := safedownload.NewClient(10 * time.Minute)
 	var lastErr error
-	for _, url := range urls {
-		zipPath, err := downloadFileTo(kind, url)
-		if err == nil {
-			return zipPath, nil
+	for _, rawURL := range urls {
+		tmp, err := os.CreateTemp("", "exposely-"+kind+"-*.zip")
+		if err != nil {
+			return "", err
 		}
-		lastErr = err
+		tmpPath := tmp.Name()
+		_ = tmp.Close()
+
+		if _, err := safedownload.DownloadToFile(client, rawURL, tmpPath, maxBytes); err != nil {
+			_ = os.Remove(tmpPath)
+			lastErr = fmt.Errorf("download %s: %w", kind, err)
+			continue
+		}
+		if err := updateverify.VerifyFile(tmpPath, path.Base(rawURL), expectedSHA256); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("%s: %w", kind, err)
+		}
+		return tmpPath, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no download URL for %s", kind)
 	}
 	return "", lastErr
-}
-
-func downloadFileTo(kind, url string) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return "", fmt.Errorf("download %s: %w", kind, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: HTTP %d from %s", kind, resp.StatusCode, url)
-	}
-
-	pattern := "exposely-" + kind + "-*.zip"
-	tmp, err := os.CreateTemp("", pattern)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", fmt.Errorf("save %s archive: %w", kind, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	return tmp.Name(), nil
 }

@@ -3,18 +3,22 @@ package stacks
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/reaksmeykem/exposely/internal/safedownload"
 	"github.com/reaksmeykem/exposely/internal/sysproc"
+	"github.com/reaksmeykem/exposely/internal/updateverify"
 )
 
 // PHPVersion is the default PHP release Exposely installs when the user
@@ -23,16 +27,16 @@ import (
 //
 // 8.5 is the newest supported branch (active support through 2027, security
 // fixes through 2029). 8.4 still gets active support until the end of 2026.
-const PHPVersion = "8.5.12"
+const PHPVersion = "8.5.13"
 
 // PHPInstallableVersions lists the PHP releases windows.php.net serves
-// today (verified through the phpDownloadURLs fallback chain, Oct 2026).
+// today (verified against windows.php.net's releases.json, Dec 2026). Only
+// versions listed in releases.json have a published SHA-256; older archives
+// are refused by the installer rather than downloaded unverified.
 //
 // 8.1 is intentionally no longer offered: it reached end-of-life and gets
 // no security fixes. 8.2 is security-only and EOL at the end of 2026.
-// Users can still install an older x.y.z by typing it, but the default path
-// should not lead to an unsupported runtime.
-var PHPInstallableVersions = []string{"8.2.35", "8.3.36", "8.4.27", "8.5.12"}
+var PHPInstallableVersions = []string{"8.2.36", "8.3.37", "8.4.28", "8.5.13"}
 
 // phpDownloadURLs lists candidate URLs for a PHP release in priority
 // order: current releases first, then the archives folder where
@@ -313,43 +317,96 @@ func EnsurePHPIniCASettings(iniPath, phpDir string) error {
 	return WriteFile(iniPath, b.String())
 }
 
-func downloadPHPZip(version string) (string, error) {
-	var lastErr error
-	for _, url := range phpDownloadURLs(version) {
-		zipPath, err := downloadFile(url)
-		if err == nil {
-			return zipPath, nil
+const (
+	phpReleasesIndexURL   = "https://windows.php.net/downloads/releases/releases.json"
+	maxPHPReleasesBytes   = 2 << 20
+	maxPHPArchiveZipBytes = 300 << 20
+)
+
+// phpPublishedDigests fetches windows.php.net's releases.json and returns a
+// lowercase-filename -> sha256 map for every zip it lists.
+func phpPublishedDigests(client *http.Client) (map[string]string, error) {
+	data, err := safedownload.FetchBytes(client, phpReleasesIndexURL, maxPHPReleasesBytes)
+	if err != nil {
+		return nil, fmt.Errorf("fetch PHP checksum index: %w", err)
+	}
+	var doc any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse PHP checksum index: %w", err)
+	}
+	digests := map[string]string{}
+	collectPHPZipDigests(doc, digests)
+	if len(digests) == 0 {
+		return nil, fmt.Errorf("PHP checksum index listed no downloads")
+	}
+	return digests, nil
+}
+
+func collectPHPZipDigests(node any, out map[string]string) {
+	switch v := node.(type) {
+	case map[string]any:
+		if p, ok := v["path"].(string); ok {
+			if sum, ok := v["sha256"].(string); ok && p != "" && sum != "" {
+				out[strings.ToLower(p)] = strings.ToLower(sum)
+			}
 		}
-		lastErr = err
+		for _, child := range v {
+			collectPHPZipDigests(child, out)
+		}
+	case []any:
+		for _, child := range v {
+			collectPHPZipDigests(child, out)
+		}
 	}
-	return "", lastErr
 }
 
-func downloadFile(url string) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return "", fmt.Errorf("download php: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download php: HTTP %d from %s", resp.StatusCode, url)
-	}
-
-	tmp, err := os.CreateTemp("", "exposely-php-*.zip")
+// downloadPHPZip downloads the PHP archive for version and verifies it
+// against the digest published in windows.php.net's releases.json. Releases
+// that have moved to /archives/ are no longer listed there and are refused
+// instead of being installed unverified.
+func downloadPHPZip(version string) (string, error) {
+	client := safedownload.NewClient(10 * time.Minute)
+	digests, err := phpPublishedDigests(client)
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", fmt.Errorf("save php zip: %w", err)
+
+	var lastErr error
+	for _, rawURL := range phpDownloadURLs(version) {
+		name := path.Base(rawURL)
+		expected, ok := digests[strings.ToLower(name)]
+		if !ok {
+			lastErr = fmt.Errorf("no published SHA-256 for %s", name)
+			continue
+		}
+
+		tmp, err := os.CreateTemp("", "exposely-php-*.zip")
+		if err != nil {
+			return "", err
+		}
+		tmpPath := tmp.Name()
+		_ = tmp.Close()
+
+		if _, err := safedownload.DownloadToFile(client, rawURL, tmpPath, maxPHPArchiveZipBytes); err != nil {
+			_ = os.Remove(tmpPath)
+			lastErr = fmt.Errorf("download php: %w", err)
+			continue
+		}
+		if err := updateverify.VerifyFile(tmpPath, name, expected); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("php: %w", err)
+		}
+		return tmpPath, nil
 	}
-	if err := tmp.Close(); err != nil {
-		return "", err
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no download URL for PHP %s", version)
 	}
-	return tmp.Name(), nil
+	return "", fmt.Errorf("install PHP %s: %w (only releases with a published checksum on windows.php.net can be installed)", version, lastErr)
 }
+
+// maxExtractedZipBytes caps the total decompressed size of an installer
+// archive so a zip bomb cannot fill the disk.
+const maxExtractedZipBytes = 2 << 30
 
 func extractZip(zipPath, destDir string) error {
 	reader, err := zip.OpenReader(zipPath)
@@ -358,6 +415,7 @@ func extractZip(zipPath, destDir string) error {
 	}
 	defer reader.Close()
 
+	var total uint64
 	for _, f := range reader.File {
 		target := filepath.Join(destDir, filepath.FromSlash(f.Name))
 		// Zip-slip guard: the resolved path must stay under destDir.
@@ -369,6 +427,9 @@ func extractZip(zipPath, destDir string) error {
 				return err
 			}
 			continue
+		}
+		if total+f.UncompressedSize64 > maxExtractedZipBytes {
+			return fmt.Errorf("archive expands beyond %d bytes; refusing to extract", uint64(maxExtractedZipBytes))
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -382,12 +443,21 @@ func extractZip(zipPath, destDir string) error {
 			in.Close()
 			return err
 		}
-		_, err = io.Copy(out, in)
+		remaining := int64(maxExtractedZipBytes - total)
+		n, copyErr := io.Copy(out, io.LimitReader(in, remaining+1))
 		in.Close()
-		out.Close()
-		if err != nil {
-			return err
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
 		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if n > remaining {
+			_ = os.Remove(target)
+			return fmt.Errorf("archive expands beyond %d bytes; refusing to extract", uint64(maxExtractedZipBytes))
+		}
+		total += uint64(n)
 	}
 	return nil
 }
